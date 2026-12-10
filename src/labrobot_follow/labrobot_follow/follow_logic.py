@@ -74,3 +74,16 @@ def free_goal(costmap, robot_xy, person_xy, goal_xy, heading, standoff, max_cost
                 f'stand-off blocked, moved {dk:+d} deg round the person'
     face = math.atan2(person_xy[1] - robot_xy[1], person_xy[0] - robot_xy[0])
     return robot_xy.copy(), face, 'stand-off blocked all round - holding, facing the person'
+
+
+def should_clear_costmaps(now, robot_speed, last_close_t, last_clear_t,
+                          close_window_s=15.0, min_interval_s=10.0, still_mps=0.02):
+    """Clear after a failed follow goal only if the person stood close recently.
+
+    Their leg marks then sit in the blind zone next to the robot and block planning.
+    """
+    if last_close_t is None or now - last_close_t > close_window_s:
+        return False
+    if abs(robot_speed) > still_mps:
+        return False
+    return last_clear_t is None or now - last_clear_t >= min_interval_s

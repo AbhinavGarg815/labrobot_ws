@@ -23,6 +23,7 @@ from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import ComputePathToPose, NavigateToPose, Spin
 from nav2_msgs.msg import Costmap as CostmapMsg, SpeedLimit
+from nav2_msgs.srv import ClearEntireCostmap
 from nav_msgs.msg import Odometry, Path
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
@@ -33,7 +34,8 @@ from rclpy.time import Time
 from std_msgs.msg import String
 
 from labrobot_follow.odom_pose import yaw_of
-from labrobot_follow.follow_logic import (Costmap, adaptive_speed, free_goal, standoff_goal,
+from labrobot_follow.follow_logic import (Costmap, adaptive_speed, free_goal, should_clear_costmaps,
+                                          standoff_goal,
                                           wrap, yaw_quat)
 
 IDLE, ACQUIRE, FOLLOW, LOST, SEARCH, WAIT = 'IDLE', 'ACQUIRE', 'FOLLOW', 'LOST', 'SEARCH', 'WAIT'
@@ -92,6 +94,13 @@ class PersonFollower(Node):
         self.pub_cmd = self.create_publisher(String, '/labrobot/follow_cmd', 10)
         self.still_since = None
         self.wait_reason = 'watching for the person'
+        # Costmap clearing when a close person's leg marks block planning.
+        self.robot_speed = 0.0
+        self.last_close_t = None
+        self.last_clear_t = None
+        self.clear_clients = [
+            self.create_client(ClearEntireCostmap, '/local_costmap/clear_entirely_local_costmap'),
+            self.create_client(ClearEntireCostmap, '/global_costmap/clear_entirely_global_costmap')]
         self.pub_update = self.create_publisher(PoseStamped, '/goal_update', 10)
         self.pub_speed = self.create_publisher(SpeedLimit, '/speed_limit', 10)
         self.pub_goal = self.create_publisher(PoseStamped, '/labrobot/follow_goal', 10)
@@ -177,6 +186,7 @@ class PersonFollower(Node):
             return
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         self.odom_pose = (time.monotonic(), np.array([p.x, p.y]), yaw_of(q.x, q.y, q.z, q.w))
+        self.robot_speed = msg.twist.twist.linear.x
 
     def robot_pose(self):
         """(xy, yaw) in odom, or None if odometry is older than 0.5 s."""
@@ -269,6 +279,15 @@ class PersonFollower(Node):
             self.nav_fail += 1
             self.nav_retry_t = time.monotonic() + 1.0
             self.get_logger().warn(f'follow navigation aborted ({self.nav_fail} in a row)')
+            now = time.monotonic()
+            if self.state == FOLLOW and not self.dry_run and should_clear_costmaps(
+                    now, self.robot_speed, self.last_close_t, self.last_clear_t):
+                self.last_clear_t = now
+                for c in self.clear_clients:
+                    if c.service_is_ready():
+                        c.call_async(ClearEntireCostmap.Request())
+                self.get_logger().warn('cleared costmaps: the person stood close, '
+                                       'their marks blocked planning')
             if self.state == LOST and self.lost_phase == 'goto':
                 self.lost_phase = 'arrived'
 
@@ -420,6 +439,8 @@ class PersonFollower(Node):
         self.last_seen = (pxy.copy(), 1.0 if bearing >= 0 else -1.0)
         speed = float(np.linalg.norm(pv))
         tid = self.tstate.get('track_id')
+        if d < self.standoff_m:
+            self.last_close_t = time.monotonic()
         side = f'{abs(math.degrees(bearing)):.0f} deg {"left" if bearing >= 0 else "right"}'
         if d < self.min_distance_m:
             self.cancel_nav()

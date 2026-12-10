@@ -21,7 +21,7 @@ person_follower:
     max_speed: 0.06                # TEST CAP. Raise with scripts/follow.sh --max-speed
     speed_gain: 0.3                # m/s per m of distance error, on top of person speed
     goal_deadband_m: 0.15          # re-send the goal only when it moved this much ...
-    goal_deadband_deg: 10.0        # ... or turned this much
+    goal_deadband_deg: 5.0         # ... or turned this much
     lost_after_s: 1.0              # target unseen this long -> LOST
     lost_hold_s: 2.0               # LOST: hold this long before driving to last seen
     lost_goto_s: 60.0              # cap on that drive

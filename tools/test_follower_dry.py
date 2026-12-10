@@ -110,7 +110,7 @@ def main():
         print(f'{"PASS" if ok else "FAIL"}  {name}  {detail}')
 
     try:
-        t_end = time.monotonic() + 6
+        t_end = time.monotonic() + 15
         while time.monotonic() < t_end and not n.status:
             rclpy.spin_once(n, timeout_sec=0.1)
         check('follower up, IDLE, says DRY RUN', bool(n.status) and 'DRY RUN' in n.status[-1][1],

@@ -114,3 +114,13 @@ def test_free_goal_outside_window_kept():
     g, _, note = free_goal(cm, [0, 0], [4.0, 0], [2.8, 0], 0.0, 1.2, 128)
     np.testing.assert_allclose(g, [2.8, 0])
     assert note == ''
+
+
+def test_should_clear_costmaps():
+    from labrobot_follow.follow_logic import should_clear_costmaps as f
+    assert f(100.0, 0.0, last_close_t=95.0, last_clear_t=None)
+    assert not f(100.0, 0.0, last_close_t=None, last_clear_t=None)   # never close
+    assert not f(100.0, 0.0, last_close_t=80.0, last_clear_t=None)   # close too long ago
+    assert not f(100.0, 0.10, last_close_t=95.0, last_clear_t=None)  # robot moving
+    assert not f(100.0, 0.0, last_close_t=95.0, last_clear_t=95.0)   # cleared 5 s ago
+    assert f(100.0, 0.0, last_close_t=95.0, last_clear_t=89.0)
