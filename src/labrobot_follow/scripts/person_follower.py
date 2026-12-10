@@ -225,7 +225,9 @@ class PersonFollower(Node):
         return self.nav_pending or self.nav_handle is not None
 
     def send_or_update_goal(self, xy, heading, stamp):
-        msg = self.pose_msg(xy, heading, stamp)
+        # Current time, not the image time: GoalUpdater ignores an update older
+        # than the running goal, and image stamps do not always increase.
+        msg = self.pose_msg(xy, heading)
         self.pub_goal.publish(msg)
         changed = (self.last_goal is None or
                    np.linalg.norm(xy - self.last_goal[0]) > self.goal_deadband_m or
