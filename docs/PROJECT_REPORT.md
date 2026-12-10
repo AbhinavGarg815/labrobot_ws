@@ -3,7 +3,7 @@
 Living record of the labrobot build: what each file is for, what broke, and how
 it was fixed. Updated as work proceeds, not at the end.
 
-**Last updated:** 2026-11-11 · **Current milestone:** M6 (person following) · M0–M5 complete (see section 5)
+**Last updated:** 2026-12-10 · **Current milestone:** M7 (learned relocalisation) · M0–M6 complete (see section 5)
 
 ---
 
@@ -85,6 +85,16 @@ xacro labrobot.urdf.xacro use_sim:=true   # Gazebo
 |---|---|
 | `launch/drivetrain.launch.py` | Real-hardware bringup: `robot_state_publisher` + `ros2_control_node` + both controllers |
 
+### `src/labrobot_reloc/` — learned relocalisation (ROS package, M7)
+
+| File | Purpose |
+|---|---|
+| `labrobot_reloc/models.py` | TensorRT wrappers: MegaLoc retrieval, RaCo-ALIKED keypoints, LightGlue matching |
+| `labrobot_reloc/place_db.py` | The place database (one entry per map keyframe) and its loader |
+| `labrobot_reloc/pose.py` | PnP + RANSAC, base pose from the camera pose, plausibility gate |
+| `labrobot_reloc/relocaliser.py` | One image -> candidate poses -> single-view verdict |
+| `test/` | Pose and verdict unit tests (no GPU) |
+
 ### `firmware/` — Arduino Mega firmware (not a ROS package)
 
 Deliberately outside `src/` so `colcon` ignores it.
@@ -149,6 +159,9 @@ Host setup and hardware diagnostics. Not ROS packages — run directly.
 
 | File | Purpose |
 |---|---|
+| `export_reloc_models.py`, `build_reloc_models.sh`, `check_reloc_models.py` | Relocalisation models: weights -> ONNX -> TensorRT, then parity/latency/memory check (M7) |
+| `build_place_db.py` | Place database for relocalisation from the saved map (M7) |
+| `eval_reloc_offline.py` | Offline relocalisation test on the map's own keyframes (M7) |
 | `rs_link_probe.cpp` | Frame-accurate D435i link probe: talks to librealsense directly with no ROS in the path, counting dropped frames from the frame number. Built on demand by `soak_test_camera.sh` into `build/rs_link_probe` |
 
 ### `docs/`
@@ -995,6 +1008,143 @@ milestone - "leave it for now". Known residuals, parked: ~1 cm corner margins
 at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
+
+### M7.T1 — learned relocalisation: engines and offline test (2026-12-10)
+
+**Engines** (`tools/check_reloc_models.py`, judged against the PyTorch models):
+- MegaLoc FP16: cosine 0.989 to PyTorch per descriptor, pair similarity 0.8917
+  vs 0.8916 - what retrieval ranks on. 46 ms.
+- RaCo-ALIKED FP16: 98.3% of keypoints within 1 px of PyTorch; descriptors
+  differ (cosine 0.95, the same in FP32, so a TensorRT operator difference, not
+  precision). Judged end to end instead: 795 matches vs 802, 95.5% of PyTorch's
+  matches reproduced. 74 ms.
+- LightGlue FP16: 98.9% match agreement. 40 ms for 1 pair, 169 ms for 5.
+- Memory: all three loaded cost 1.47 GB of system RAM (GPU memory is system
+  RAM here); `close()` returns all but ~360 MB (CUDA context, TensorRT
+  runtime). The relocaliser must therefore run in its own process that exits
+  after localising.
+
+**Problem 56 - MegaLoc's TensorRT engine gave garbage (cosine 0.07), in FP32
+too.** The ONNX graph was exact in onnxruntime (cosine 1.0000). Intermediate
+outputs exposed one by one: the bicubic position-embedding resize was exact,
+the backbone output already wrong (cosine 0.39). Root cause: PyTorch exports
+`scaled_dot_product_attention` with a run-time scale (Shape -> Sqrt applied to
+q and k), which TensorRT 10.3's fused attention computes wrongly. Fix: the
+export replaces it with explicit attention and a constant scale (same output as
+upstream to 3e-7). Engine cosine 0.07 -> 0.989. Lesson: check every engine
+against the original model, not just that it builds; FP16 was not the cause,
+and forcing the aggregator to FP32 changed nothing.
+
+**Place database:** 710 keyframes of the 27 Oct map, built in 102 s, 255 MB;
+median 79% of keypoints have valid depth.
+
+**Offline test** (`tools/eval_reloc_offline.py`, every 3rd keyframe = 237
+queries; the keyframes within 30 s of each query removed, so only a different
+visit can match; truth = the query's optimised pose):
+
+| | Result |
+|---|---|
+| Retrieval, queries with a revisit (143) | recall@1 100%, recall@5 100% (within 2 m / 45 deg) |
+| Localised correctly (<= 0.3 m, 10 deg) | 141/143 revisit queries (99%); 195/237 overall (rest: no revisit -> mostly "none") |
+| Error of correct poses | position median 2.1 cm, p90 5.2 cm; heading median 0.2 deg, p90 0.8 deg |
+| Single-view near-miss | 1: query 1095 at 0.30 m / 11 deg (97 inliers) - left to the multi-view and geometric gates |
+| Hard negatives (5 most similar keyframes > 3 m away) | 0 false accepts; 38 accepted, all on the TRUE pose |
+| Time per query | 310 ms (retrieval 36, keypoints 64, matching 5 pairs 175, PnP 35) |
+
+Two lessons from the test itself:
+- The first hard-negative run reported 47 "false accepts". 46 were correct:
+  a keyframe 3+ m away can see the same wall, and PnP on its real 3D points
+  then gives the true pose. The test now scores the pose, not the keyframe.
+- The inlier gate was set from data, not assumed: of 1460 PnP candidates, 89
+  were grossly wrong (> 0.5 m or 15 deg); the height/tilt gate rejected 59 of
+  them; the other 10 had at most **31** inliers - above the planned gate of 30.
+  Gate raised to **50** (correct candidates: median 119): 0 grossly wrong
+  candidates pass, at the cost of 7 of 204 correct single views. Missed views
+  are cheap (a turn gives many); a false accept is not.
+
+**Next:** shadow mode during a normal startup turn (robot turns, the new
+method only logs), recording the turn for offline replay; then the multi-view
+and geometric acceptance in `auto_localise.py`; then kidnap tests.
+
+### M7 — Learned global relocalisation: design (2026-12-10)
+
+Goal: carried to any spot in the lab, the robot finds itself on the saved map
+within seconds, with no markers, and never accepts a wrong pose.
+
+**Why a new appearance method.** The gate in `auto_localise.py` needs two
+independent methods to agree (Problem 44): a distinct geometric scan match AND
+an appearance confirmation. The appearance half has been RTAB-Map's
+bag-of-words closures, which mostly fail once the lab changes (2026-10-14: 20
+of 22 candidates at 0 inliers; Problem 50: 734/755). Lowering their thresholds
+was rejected as unsafe. M7 replaces that half with a learned pipeline; the
+geometric half, the agreement rule, move-and-retry and the hand-over to
+RTAB-Map stay as they are.
+
+**Pipeline (per camera image, coarse to fine):**
+1. *Place retrieval:* MegaLoc (DINOv2 ViT-B/14 + optimal-transport
+   aggregation, 8448-d unit vector, 322x322 input) against one descriptor per
+   map keyframe; top 5 by cosine similarity.
+2. *Local matching:* RaCo-ALIKED keypoints (1024 per image, 128-d) and
+   LightGlue between the live image and each candidate.
+3. *Metric pose:* each matched keyframe keypoint has depth (aligned D435i depth
+   stored in the map) and a map pose, so the matches are 2D-3D pairs. PnP in
+   RANSAC (AP3P minimal samples, 4 px, 2000 iterations), refined by
+   Levenberg-Marquardt on the inliers; camera pose -> base pose through the
+   mount transform stored with the map.
+4. *Single-view gates:* >= 30 inliers (raised to 50 by M7.T1) spread over >= 4 of 16 image cells; the
+   base must come out on the floor (|z| <= 0.10 m) and level (tilt <= 5 deg) -
+   the camera is at a known height and pitch, so a wrong PnP solution usually
+   floats, sinks or tips; no other candidate at a different place with half the
+   inliers or more (else "ambiguous").
+5. *Multi-view + geometry (in auto_localise):* views from different headings
+   during the turn must agree on one map->odom correction, and the geometric
+   ring match must be distinct and agree with it. Only then `/initialpose`.
+   User choice: the turn stops early as soon as both agree on the part of the
+   room seen so far, else it completes and falls back to move-and-retry.
+
+**Place database.** Built offline from the map (`tools/build_place_db.py`:
+`rtabmap-export` on a copy, then the engines): per keyframe its optimised
+camera pose, global descriptor, keypoints, descriptors and the 3D point under
+each keypoint (median of the 3x3 depth patch, rejected on depth edges > 3%).
+The 27 Oct map gives 710 keyframes, 640x480 colour + 16-bit depth (97% valid),
+fx 604.2, camera height 0.844 m in every pose. Stored in
+`~/labrobot_models/placedb/` (not in git). It must be rebuilt whenever the map
+changes.
+
+**Models and licences** (repository licence files checked 2026-12-10):
+
+| Stage | Choice | Licence | Rejected |
+|---|---|---|---|
+| Retrieval | MegaLoc (Berton & Masone, CVPRW 2025) | MIT; DINOv2 Apache-2.0 | SALAD (GPL-3.0), MixVPR (no licence file); fallback EigenPlaces (MIT) |
+| Keypoints | RaCo-ALIKED | ALIKED BSD-3, RaCo Apache-2.0 | SuperPoint (non-commercial) |
+| Matching | LightGlue (ONNX graphs from LightGlue-ONNX) | Apache-2.0 | - |
+
+Weights are downloaded and built locally (`tools/build_reloc_models.sh`, venv
+`~/venvs/reloc_export`, Python 3.12, torch 2.13 CPU); nothing is copied into
+this repository. MegaLoc has 228 M parameters, 140 M of them in one final
+16640->8448 projection, so its FP16 engine is ~460 MB: the models are loaded
+only while relocalising and freed afterwards, never next to person following.
+
+**Export problems solved:** TensorRT 10.3 needs Reduce axes as initializers
+(dynamo export leaves Constant nodes): constants folded with onnxslim.
+MegaLoc's Sinkhorn uses an axis-less `squeeze()` TensorRT cannot parse; it is a
+no-op for the shapes used, so the export replaces that function (output
+identical to upstream, max difference 0.0). LightGlue's match list has a
+data-dependent length; the exported matcher instead returns, for every query
+keypoint, its mutual-nearest match index (or -1) and score - a fixed shape.
+
+**Ground truth (user: spots cannot be tape-measured accurately).** Position
+error is judged by repeatability (2-3 visits to each taped spot), one
+tape-measured distance between two spots, agreement with the independent
+geometric match, and the user's check in Foxglove.
+
+**Tests:** offline A (each keyframe localised against the map minus the
+keyframes within 30 s of it, so only another visit can match; truth = its own
+optimised pose); offline B (hard negatives: forced against the 5 most similar
+keyframes > 3 m away - any accepted match is a false accept); shadow mode
+during a normal startup turn (logs only); then kidnap tests at >= 8 spots incl.
+moved furniture, learned vs geometry-only, success rate, time to localise,
+error, false accepts (must be zero).
 
 ### M6.T6b — speed tests 0.10 / 0.15 m/s with the user (2026-12-10)
 
@@ -3009,7 +3159,8 @@ more tape work.
 | M4.T3 | Point navigation, waypoints | ⬜ |
 | M4.T4 | Obstacle avoidance, recoveries | ⬜ |
 | M5 | Waypoint missions (see section 5) | ✅ |
-| M6 | Person following (design and tasks T0-T8: section 5, "M6 — Person following") | in progress |
+| M6 | Person following (design and tasks T0-T8: section 5, "M6 — Person following") | ✅ (0.15 m/s on hardware) |
+| M7 | Learned global relocalisation (section 5, "M7") | in progress |
 
 ---
 

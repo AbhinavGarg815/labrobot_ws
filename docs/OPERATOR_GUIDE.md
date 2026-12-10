@@ -7,7 +7,7 @@ look after the map. Every command here is run **on the Jetson, from
 For the engineering history (why things are the way they are, every problem
 and fix) see `docs/PROJECT_REPORT.md`. This guide is kept up to date with it.
 
-Last updated: 2026-11-11 (person following added, section 3.4).
+Last updated: 2026-12-10 (relocalisation place database, sections 4 and 10).
 
 ---
 
@@ -299,6 +299,15 @@ Do this when the lab has changed a lot, or when localisation keeps failing.
    cp ~/.ros/rtabmap.db docs/maps/backup/lab_v7_$(date +%Y%m%d).db
    ```
 6. Pick new waypoints (3.3) — the old ones belong to the old map.
+7. Rebuild the relocalisation place database (about 2 minutes, robot does not
+   move; the stack can be stopped):
+
+   ```bash
+   source /opt/ros/humble/setup.bash
+   python3 tools/build_place_db.py --keep-images
+   ```
+
+   It belongs to the map it was built from, like the waypoints.
 
 ---
 
@@ -452,3 +461,7 @@ Quick searches: `grep -E "Goal (succeeded|failed)" docs/logs/nav_*_nav2.log`,
 | `depth_ahead.py` | what the camera sees, top-down |
 | `show_pose_candidates.py` | show candidate poses in Foxglove so you can say which is real |
 | `record_path.py` | record planned and driven paths of a run |
+| `build_place_db.py [--keep-images]` | relocalisation place database from `~/.ros/rtabmap.db` (copied first) into `~/labrobot_models/placedb/current` |
+| `eval_reloc_offline.py` | offline relocalisation test on the map's own keyframes (needs `--keep-images`) |
+| `build_reloc_models.sh [--engines-only]` | rebuild the relocalisation models (MegaLoc, ALIKED, LightGlue) |
+| `check_reloc_models.py` | are the relocalisation engines correct, how fast, how much memory |
