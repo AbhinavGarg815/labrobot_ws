@@ -145,17 +145,16 @@ ros2 run labrobot_bringup waypoints.py delete door
 Waypoints live in `docs/maps/waypoints.yaml`. **They belong to the map they
 were picked on**: after building a new map, pick them again.
 
-### 3.4 Person following (in development - see the status line below)
+### 3.4 Person following
 
-**Status 2026-11-12:** first driving test done at 0.06 m/s with the user
-in front: it locks on, drives to 1.2-1.5 m from you and stops, follows when
-you step back, holds when you are close, and re-identifies you after losing
-you. Still a test feature: **always be in front of it, with a stop ready**.
-Faster speeds are not tested yet - keep the default cap (0.06 m/s).
+**Status 2026-12-10:** tested at 0.15 m/s (the default) with the user in
+front: it follows continuously at 1.3-2.4 m, turns to keep you in view when you
+step sideways or walk diagonally, stops at ~1.4 m when you stop, and
+re-identifies you after losing you. **Always have a stop ready.**
 
 The robot follows one person, keeping **1.2 m** behind them, and stops if they
-come closer than **0.8 m**. It is slow (test cap 0.06 m/s): **walk slowly and
-stop to let it catch up**. It sees only in front, ~56 deg wide, and at 1.2 m
+come closer than **0.8 m**. Top speed 0.15 m/s: **walk slowly** (a slow
+stroll); if you walk away faster it loses you and drives to where you were. It sees only in front, ~56 deg wide, and at 1.2 m
 only your legs up to the belt.
 
 **Start** (stack already up and localised, 3.1):
@@ -164,7 +163,7 @@ only your legs up to the belt.
 scripts/follow.sh --dry-run          # robot does NOT move: shows goals and plans
 scripts/follow.sh --tracker-only     # perception only: who is seen, with ids
 scripts/follow.sh                    # FOLLOWS - the robot moves after "start"
-scripts/follow.sh --max-speed 0.10   # raise the speed cap (default 0.06 m/s)
+scripts/follow.sh --max-speed 0.10   # change the speed cap (default 0.15 m/s, max 0.20)
 ```
 
 **Foxglove** (once): a Publish panel on `/labrobot/follow_cmd`, schema
@@ -200,7 +199,8 @@ person it follows**, green = others, with their ids and distance) and, in the
 | `SEARCH` | turning a full circle, starting towards where you went |
 | `WAIT` | watching for you for 60 s |
 | `WAIT: lost you at 0.6 m - too close to see; please step back` | you came so close the camera cannot see you: step back to ~1.5 m |
-| `FOLLOW: ... stand-off blocked all round - holding` at the start | normal for up to ~30 s: the floor where you walked is still marked (the camera cannot see right in front of itself); it moves once that fades |
+| `FOLLOW: ... stand-off blocked all round - holding` at the start | normal for up to ~15 s: the floor where you walked is still marked (the camera cannot see right in front of itself); it moves once that fades |
+| `FOLLOW: ... turning to keep you in view` | you are off to one side and close: it turns on the spot to face you |
 | `IDLE: target lost` | gave up; press start again |
 | `stand-off blocked all round - holding` | the spot 1.2 m in front of you is not free (furniture, or the costmap still remembers you there): it stays and faces you |
 
@@ -398,6 +398,7 @@ Quick searches: `grep -E "Goal (succeeded|failed)" docs/logs/nav_*_nav2.log`,
 | Costmap warns `... points buffer updated in N s` | The depth cloud is not reaching Nav2: camera stopped, or the DDS profile not loaded (the launch files set `FASTRTPS_DEFAULT_PROFILES_FILE`; start through `scripts/bringup_nav.sh`). |
 | Camera missing, or `check_camera_usb.sh` says USB 2 | Re-plug the camera cable firmly (USB 3 port); run the check again. |
 | `rtabmap` dies at startup with `descriptors empty` / `doesn't match loaded words` | The map was not closed cleanly (battery pulled). `cp ~/.ros/rtabmap.db.lastclean ~/.ros/rtabmap.db`. |
+| Following shows `FOLLOW` but the robot does not move | Something is in the safety stop zone, 14 cm in front of the bumper. Check nothing hangs in front of or just above the camera (a cable, a strap) - the depth camera sees wider than the colour image. Keep at least 1 m from the robot. |
 | Stop / kill commands seem to kill your own terminal | Never `pkill -f` a pattern that is also in your command line; use `scripts/stop_robot.sh`. |
 
 ---

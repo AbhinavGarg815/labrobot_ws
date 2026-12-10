@@ -18,7 +18,7 @@ person_follower:
     standoff_m: 1.2                # user decision 2026-11-11
     min_distance_m: 0.8            # closer: hold (Nav2 goal cancelled)
     min_speed: 0.06                # speed floor while following (user: 0.06 for tests)
-    max_speed: 0.06                # TEST CAP. Raise with scripts/follow.sh --max-speed
+    max_speed: 0.15                # tested 2026-12-10; Nav2 ceiling is 0.20
     speed_gain: 0.3                # m/s per m of distance error, on top of person speed
     goal_deadband_m: 0.15          # re-send the goal only when it moved this much ...
     goal_deadband_deg: 5.0         # ... or turned this much

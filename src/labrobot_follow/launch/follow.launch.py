@@ -30,7 +30,7 @@ def generate_launch_description():
         DeclareLaunchArgument('reid', default_value='osnet_ain_x1_0_msmt17',
                               description='re-ID engine: osnet_ain_x1_0_msmt17 | osnet_x0_25_msmt17'),
         DeclareLaunchArgument('dry_run', default_value='false'),
-        DeclareLaunchArgument('max_speed', default_value='0.06',
+        DeclareLaunchArgument('max_speed', default_value='0.15',
                               description='follow speed cap, m/s (smoother cap still applies)'),
         DeclareLaunchArgument('tracker_only', default_value='false'),
     ]

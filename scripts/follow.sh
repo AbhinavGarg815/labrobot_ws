@@ -2,11 +2,11 @@
 # Person following - the operator command.
 #   scripts/follow.sh                     # follow (the robot MOVES after "start")
 #   scripts/follow.sh --tracker-only      # perception only (debug image, markers)
-#   scripts/follow.sh --max-speed 0.10    # raise the follow speed cap (default 0.06)
+#   scripts/follow.sh --max-speed 0.10    # change the follow speed cap (default 0.15)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DRY=false; TRACKER_ONLY=false; MAXV=0.06
+DRY=false; TRACKER_ONLY=false; MAXV=0.15
 DET=yolo26s-pose; REID=osnet_ain_x1_0_msmt17
 while [[ $# -gt 0 ]]; do
     case "$1" in

@@ -97,8 +97,8 @@ Foxglove: `ssh -N -L 8765:localhost:8765 <user>@<robot>` and connect to `ws://lo
 ## Status
 
 Mapping, localisation, navigation and waypoint missions are tested on hardware. Person following
-works at 0.06 m/s with the operator in front; higher speeds (configured up to 0.20 m/s) are still
-being tested.
+is tested at 0.15 m/s: continuous following at 1.3-2.4 m, re-centring when the person steps
+sideways, and re-identification after losing them.
 
 ## License
 
