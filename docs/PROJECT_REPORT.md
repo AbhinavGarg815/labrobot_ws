@@ -996,6 +996,35 @@ at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
 
+### M6.T6b — speed tests 0.10 / 0.15 m/s with the user (2026-12-10)
+
+Map frozen at runtime (`/rtabmap/set_mode_localization`, no restart). Each run
+70 s, start and auto-stop from a watcher logging controller, smoother and
+collision-monitor outputs (docs/logs/speedtest_*.jsonl).
+- **0.10 m/s:** 3.9 m of continuous following at the cap, distance 1.5-2.2 m,
+  stops at ~1.45 m. Lost once when the user drifted to 24 deg (view edge
+  +-28 deg); search + re-ID recovered.
+- **0.15 m/s, first tries:** three faults found and fixed.
+  1. A person standing within 0.4-1.2 m leaves leg marks in the blind zone
+     (kept 15 s): planner "Starting point in lethal space", 13 aborts. Fix:
+     after an aborted follow goal, clear costmaps once if the robot is still
+     and the person was within the stand-off in the last 15 s (user choice).
+  2. GoalUpdater ignored every update ("timestamp ... older than the current
+     goal"): goals were stamped with the image time, which is not monotonic
+     across tracker resets. Fix: current time.
+  3. Collision monitor zeroed every command (controller 0.12-0.15 m/s,
+     drive 0.00): 30-40 depth points 0.2 m in front of the camera, 0.88-0.90
+     m high, outside the colour view - an object on the robot that shifted
+     when it was lifted. Removed by the user; 0 near points after.
+- **0.15 m/s with centring** (follow_goal: closer than 1.8 m and >15 deg off
+  centre -> turn to face; else stand-off towards the person 0.8 s ahead):
+  tracked continuously 46 s incl. a sideways step and a diagonal walk; person
+  kept within +-8 deg while walking diagonally, re-centred from 18 to 2 deg in
+  ~4 s after the step; 3.6 m, 0.15 m/s steady, 1.3-2.4 m. Lost only when the
+  user stepped to 0.7 m (too close to see) -> WAIT, no spin.
+Open: ~8 s start-up hold (marks of the person walking to the spot); 0.20 m/s
+not yet tested.
+
 ### Speed raised to 0.20 m/s (config) - test blocked by a weak battery (2026-11-12, evening)
 
 User: following "feels too slow"; chose up to 0.20 m/s. Config (commit
