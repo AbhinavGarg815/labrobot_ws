@@ -87,3 +87,26 @@ def should_clear_costmaps(now, robot_speed, last_close_t, last_clear_t,
     if abs(robot_speed) > still_mps:
         return False
     return last_clear_t is None or now - last_clear_t >= min_interval_s
+
+
+def follow_goal(robot_xy, robot_yaw, person_xy, person_v, standoff,
+                centre_deg=15.0, centre_range=1.8, lead_s=0.8, lead_max=0.5):
+    """Goal (xy, heading, mode) that keeps the person in the camera's narrow view.
+
+    Close and off-centre: turn in place to face them ('centre'). Otherwise the
+    stand-off point towards where they will be in lead_s ('follow').
+    """
+    r = np.asarray(robot_xy, float)
+    p = np.asarray(person_xy, float)
+    d = p - r
+    dist = float(np.linalg.norm(d))
+    face = math.atan2(d[1], d[0]) if dist > 1e-6 else robot_yaw
+    bearing = wrap(face - robot_yaw)
+    if dist <= centre_range and abs(bearing) > math.radians(centre_deg):
+        return r.copy(), face, 'centre'
+    lead = np.asarray(person_v, float) * lead_s
+    n = float(np.linalg.norm(lead))
+    if n > lead_max:
+        lead *= lead_max / n
+    g, h = standoff_goal(r, p + lead, standoff)
+    return g, h, 'follow'

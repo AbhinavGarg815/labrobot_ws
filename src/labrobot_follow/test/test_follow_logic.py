@@ -124,3 +124,30 @@ def test_should_clear_costmaps():
     assert not f(100.0, 0.10, last_close_t=95.0, last_clear_t=None)  # robot moving
     assert not f(100.0, 0.0, last_close_t=95.0, last_clear_t=95.0)   # cleared 5 s ago
     assert f(100.0, 0.0, last_close_t=95.0, last_clear_t=89.0)
+
+
+def test_follow_goal_centres_when_close_and_off_axis():
+    from labrobot_follow.follow_logic import follow_goal
+    # person 1.5 m away, 25 deg left: stay and turn to face them
+    p = [1.5 * math.cos(math.radians(25)), 1.5 * math.sin(math.radians(25))]
+    g, h, mode = follow_goal([0, 0], 0.0, p, [0, 0], 1.2)
+    assert mode == 'centre'
+    np.testing.assert_allclose(g, [0, 0])
+    assert h == pytest.approx(math.radians(25))
+    # same bearing but far: keep following
+    p_far = [3.0 * math.cos(math.radians(25)), 3.0 * math.sin(math.radians(25))]
+    assert follow_goal([0, 0], 0.0, p_far, [0, 0], 1.2)[2] == 'follow'
+    # close but on-axis: follow (turn-only via the stand-off rule)
+    assert follow_goal([0, 0], 0.0, [1.5, 0.1], [0, 0], 1.2)[2] == 'follow'
+
+
+def test_follow_goal_leads_a_walking_person():
+    from labrobot_follow.follow_logic import follow_goal
+    # 3 m ahead walking left at 0.5 m/s: aim at (3, 0.4), not (3, 0)
+    g, h, mode = follow_goal([0, 0], 0.0, [3.0, 0.0], [0.0, 0.5], 1.2)
+    assert mode == 'follow'
+    assert h == pytest.approx(math.atan2(0.4, 3.0))
+    assert g[1] > 0.1
+    # lead is capped at 0.5 m
+    g2, h2, _ = follow_goal([0, 0], 0.0, [3.0, 0.0], [0.0, 5.0], 1.2)
+    assert h2 == pytest.approx(math.atan2(0.5, 3.0))

@@ -148,8 +148,10 @@ def main():
         g = n.goals[-1][1]
         gxy = np.array([g.pose.position.x, g.pose.position.y])
         gh = 2 * math.atan2(g.pose.orientation.z, g.pose.orientation.w)
-        expect_h = math.atan2(*(b - r0)[::-1])
-        exp = b - (b - r0) / np.linalg.norm(b - r0) * 1.2
+        # the follower aims 0.8 s ahead of a walking person (capped at 0.5 m)
+        bl = b + (b - a) / 5.0 * 0.8
+        expect_h = math.atan2(*(bl - r0)[::-1])
+        exp = bl - (bl - r0) / np.linalg.norm(bl - r0) * 1.2
         check('goal followed the walk', np.linalg.norm(gxy - exp) < 0.2,
               f'goal {np.round(gxy - r0, 2)} expected {np.round(exp - r0, 2)}')
         check('heading turned towards the person', abs(gh - expect_h) < math.radians(12),

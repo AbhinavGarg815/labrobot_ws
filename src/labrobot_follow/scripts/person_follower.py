@@ -34,7 +34,8 @@ from rclpy.time import Time
 from std_msgs.msg import String
 
 from labrobot_follow.odom_pose import yaw_of
-from labrobot_follow.follow_logic import (Costmap, adaptive_speed, free_goal, should_clear_costmaps,
+from labrobot_follow.follow_logic import (Costmap, adaptive_speed, follow_goal, free_goal,
+                                          should_clear_costmaps,
                                           standoff_goal,
                                           wrap, yaw_quat)
 
@@ -65,6 +66,9 @@ class PersonFollower(Node):
         p('goal_free_cost', 128)
         p('tf_grace_s', 2.0)
         p('rate_hz', 5.0)
+        p('centre_bearing_deg', 15.0)
+        p('centre_range_m', 1.8)
+        p('lead_s', 0.8)
         p('dry_run', False)
         p('odom_frame', 'odom')
         p('base_frame', 'base_footprint')
@@ -73,7 +77,7 @@ class PersonFollower(Node):
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         for n in ('standoff_m', 'min_distance_m', 'min_speed', 'max_speed', 'speed_gain',
                   'goal_deadband_m', 'lost_after_s', 'lost_hold_s', 'lost_goto_s', 'search_wait_s',
-                  'max_range_m', 'acquire_timeout_s', 'acquire_max_speed', 'acquire_still_s', 'seed_views', 'goal_free_cost', 'tf_grace_s',
+                  'max_range_m', 'acquire_timeout_s', 'acquire_max_speed', 'acquire_still_s', 'seed_views', 'goal_free_cost', 'tf_grace_s', 'centre_bearing_deg', 'centre_range_m', 'lead_s',
                   'dry_run', 'odom_frame', 'base_frame', 'behavior_tree'):
             setattr(self, n, g(n))
         self.goal_deadband = math.radians(g('goal_deadband_deg'))
@@ -449,10 +453,13 @@ class PersonFollower(Node):
             self.set_status(f'FOLLOW: holding - person {tid} too close ({d:.2f} m < '
                             f'{self.min_distance_m:.2f})')
             return
-        gxy, gh = standoff_goal(robot_xy, pxy, self.standoff_m)
+        gxy, gh, mode = follow_goal(robot_xy, robot_yaw, pxy, pv, self.standoff_m,
+                                    self.centre_bearing_deg, self.centre_range_m, self.lead_s)
         cm = self.costmap if (self.costmap is not None and self.costmap.frame == self.odom_frame
                               and time.monotonic() - self.costmap_t < 2.0) else None
         gxy, gh, note = free_goal(cm, robot_xy, pxy, gxy, gh, self.standoff_m, self.goal_free_cost)
+        if mode == 'centre':
+            note = 'turning to keep you in view'
         v = adaptive_speed(speed, d, self.standoff_m, self.speed_gain, self.min_speed, self.max_speed)
         self.publish_speed(v)
         self.send_or_update_goal(gxy, gh, stamp)
