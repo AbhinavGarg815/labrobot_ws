@@ -517,6 +517,7 @@ def _run(n, args):
         n.status(False, 'Nav2 Spin behaviour not available - is navigation running?'); return 1
     if args.saved_below:
         n.first_id = args.saved_below
+    t_start = time.time()
     grid = gl.get_map(n, timeout=30)
     if grid is None:
         n.status(False, 'no /map from RTAB-Map - is it running?'); return 1
@@ -561,6 +562,10 @@ def _run(n, args):
               f'yaw={math.degrees(th):+.0f}, runner-up {out["ratio"]:.0%} '
               f'({"distinct" if out["ok"] else "ambiguous"}), ring score {out["score"]:.2f}; '
               f'appearance: {vote} - {why}', flush=True)
+        old_vote, old_why = appearance_vote(None, geo, vis)
+        old_ok = out['ok'] and out['score'] >= args.min_ring_score and old_vote == 'agree'
+        print(f'    geometry-only method (RTAB-Map closures, logged): would '
+              f'{"ACCEPT" if old_ok else "refuse"} - {old_why}', flush=True)
         if loose is not None:
             lp = loose['learned_pose']
             ok_loose = loose['ratio'] >= LOOSE_RATIO and loose['score'] >= args.min_ring_score
@@ -638,9 +643,11 @@ def _run(n, args):
             n.spin_for(1.0)
 
     if accepted is None:
-        n.status(False, f'NOT localised after {args.max_spots} viewpoints: {reason}')
+        n.status(False, f'NOT localised after {args.max_spots} viewpoints ({time.time() - t_start:.0f} s): '
+                        f'{reason}')
         return 1
     out, ring, why = accepted
+    print(f'  ACCEPTED after {time.time() - t_start:.0f} s', flush=True)
     x, y, th = out['pose']
     gl.save_debug_png(args.match_png, grid, ring, out['pose'])
     print(f'  picture of the match: {args.match_png}', flush=True)
