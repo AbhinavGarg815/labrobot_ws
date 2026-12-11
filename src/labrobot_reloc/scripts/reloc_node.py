@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Shadow mode: run learned relocalisation beside the normal localisation and only log.
+"""Learned relocalisation node: queries camera views while the robot turns and reports.
 
-    ros2 run labrobot_reloc reloc_shadow.py                  # until localised + 20 s, or 15 min
-    ros2 run labrobot_reloc reloc_shadow.py --duration 300 --no-record
+    ros2 run labrobot_reloc reloc_node.py                  # until localised + 20 s, or 15 min
+    ros2 run labrobot_reloc reloc_node.py --duration 300 --no-record
 
-Publishes nothing to RTAB-Map or Nav2. Writes docs/logs/reloc/shadow_<time>.jsonl and the
-queried frames (for offline replay), then compares every view with RTAB-Map's final pose.
+Never sets a pose itself. Publishes its multi-view decision on /labrobot/reloc/decision
+(latched JSON); auto_localise.py decides whether to use it. Run on its own it is shadow mode.
+Writes docs/logs/reloc/reloc_<time>.jsonl and the queried frames (for offline replay),
+then compares every view with RTAB-Map's final pose.
 """
 
 import os
@@ -49,7 +51,7 @@ def mem_available_mb():
 
 class Shadow(Node):
     def __init__(self, a, out_dir):
-        super().__init__('reloc_shadow')
+        super().__init__('reloc_node')
         self.a, self.out_dir = a, out_dir
         self.odom = OdomPoseBuffer(maxlen=1000)
         self.img = None
@@ -65,6 +67,10 @@ class Shadow(Node):
         self.create_subscription(String, '/labrobot/localisation_status', self.on_status, latched)
         self.tf = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf, self)
+        self.pub = self.create_publisher(String, '/labrobot/reloc/decision', latched)
+
+    def publish(self, d):
+        self.pub.publish(String(data=json.dumps(d, default=list)))
 
     def on_odom(self, m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
@@ -116,9 +122,9 @@ def main():
         print(f'  only {free:.0f} MB RAM available (< {a.min_free_mb:.0f}) - not loading the models')
         return 1
     stamp = time.strftime('%Y%m%d_%H%M%S')
-    out_dir = os.path.join(a.out, f'shadow_{stamp}')
+    out_dir = os.path.join(a.out, f'reloc_{stamp}')
     os.makedirs(out_dir, exist_ok=True)
-    log = open(os.path.join(a.out, f'shadow_{stamp}.jsonl'), 'w')
+    log = open(os.path.join(a.out, f'reloc_{stamp}.jsonl'), 'w')
 
     db = PlaceDB(a.db)
     t_load = time.time()
@@ -132,7 +138,8 @@ def main():
     t0 = time.time()
     last_yaw, last_t, t_localised, t_agreed = None, 0.0, None, None
     k_checked = False
-    print('  SHADOW READY - logging only, nothing is published', flush=True)
+    n.publish({'state': 'waiting', 'why': 'ready', 'views': 0, 't': 0.0})
+    print('  RELOC READY - decisions on /labrobot/reloc/decision; never sets a pose', flush=True)
     try:
         while rclpy.ok() and time.time() - t0 < a.duration:
             rclpy.spin_once(n, timeout_sec=0.05)
@@ -171,6 +178,7 @@ def main():
                 rec['correction'] = list(view['correction'])
             d = acc.decide()
             rec['decision'] = {k: (list(x) if isinstance(x, tuple) else x) for k, x in d.items()}
+            n.publish(dict(rec['decision'], t=rec['t'], single=v['verdict']))
             if d['state'] == 'agreed' and t_agreed is None:
                 t_agreed = rec['t']
             if not a.no_record:
@@ -211,7 +219,7 @@ def main():
             c = acc.decide()['correction']
             summary['correction_vs_rtabmap'] = (math.hypot(c[0] - mo[0], c[1] - mo[1]),
                                                 abs(math.degrees(wrap(c[2] - mo[2]))))
-    with open(os.path.join(a.out, f'shadow_{stamp}_summary.json'), 'w') as f:
+    with open(os.path.join(a.out, f'reloc_{stamp}_summary.json'), 'w') as f:
         json.dump(summary, f, indent=1, default=list)
     print(f'\n  {summary["queries"]} queries: {summary["matched"]} match, {summary["ambiguous"]} ambiguous, '
           f'{summary["none"]} none; learned method agreed at {t_agreed} s; normal method localised at '

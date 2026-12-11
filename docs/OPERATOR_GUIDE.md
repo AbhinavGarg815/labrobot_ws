@@ -7,7 +7,7 @@ look after the map. Every command here is run **on the Jetson, from
 For the engineering history (why things are the way they are, every problem
 and fix) see `docs/PROJECT_REPORT.md`. This guide is kept up to date with it.
 
-Last updated: 2026-12-11 (relocalisation place database and shadow mode, sections 4 and 10).
+Last updated: 2026-12-11 (learned relocalisation in the startup localisation, sections 3.1, 4 and 10).
 
 ---
 
@@ -83,6 +83,14 @@ starved the robot's CPU once); the compressed image is.
 
    - `[LOCALISED] ...` — done, go to 3.2.
    - `NOT localised after 4 viewpoints` or `only turned N deg` — see 3.6.
+
+While it turns, a learned relocaliser also recognises the room from the
+camera (a GPU model, loaded only for this and freed afterwards). When its
+views from different directions agree, the scan match is tried early and the
+turn can stop before 360°. A pose is only accepted when the scan match is
+distinct AND the camera-based answer agrees with it. `docs/logs/reloc/node_*.out`
+is its log. Without it (`ros2 run labrobot_bringup auto_localise.py --no-learned`)
+only RTAB-Map's own image matches confirm the scan match, as before.
 
 Without `--localization` the map keeps updating as the robot drives
 ("lifelong mapping"). That is **paused** for now: it has twice rotated the map
@@ -455,7 +463,7 @@ Quick searches: `grep -E "Goal (succeeded|failed)" docs/logs/nav_*_nav2.log`,
 
 | Node | Purpose |
 |---|---|
-| `reloc_shadow.py [--duration S] [--no-record]` | shadow mode: runs the learned relocaliser beside the normal localisation and only logs (`docs/logs/reloc/shadow_*`); robot does not move by itself. Start it before `scripts/localise.sh`; it stops 20 s after the robot is localised. Needs ~1.5 GB free RAM |
+| `reloc_node.py [--duration S] [--no-record]` | the learned relocaliser on its own (shadow mode): logs what it would decide (`docs/logs/reloc/reloc_*`), never sets a pose; robot does not move by itself. Normally started for you by the localisation (below). Needs ~1.5 GB free RAM |
 
 **`tools/`** (diagnostics)
 

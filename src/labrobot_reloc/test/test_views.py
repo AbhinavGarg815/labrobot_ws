@@ -70,3 +70,17 @@ def test_robot_moving_between_views_still_agrees():
     for o in ((0.0, 0.0, 0.0), (0.6, 0.1, math.radians(90))):
         acc.add(view_at(o), o, 100, 0)
     assert acc.decide()['state'] == 'agreed'
+
+
+def test_appearance_vote():
+    from labrobot_reloc.views import appearance_vote
+    agreed = {'state': 'agreed', 'correction': TRUE, 'why': 'x'}
+    near = (TRUE[0] + 0.1, TRUE[1], TRUE[2] + math.radians(3))
+    far = (TRUE[0] + 0.5, TRUE[1], TRUE[2])
+    assert appearance_vote(agreed, near, [])[0] == 'agree'
+    assert appearance_vote(agreed, far, [])[0] == 'disagree'
+    assert appearance_vote(agreed, far, [far])[0] == 'disagree'     # learned outranks closures
+    assert appearance_vote({'state': 'conflict', 'why': 'x'}, near, [near])[0] == 'disagree'
+    assert appearance_vote({'state': 'waiting'}, near, [near])[0] == 'agree'
+    assert appearance_vote(None, near, [far])[0] == 'disagree'
+    assert appearance_vote(None, near, [])[0] == 'none'

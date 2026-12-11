@@ -86,3 +86,25 @@ class ViewAccumulator:
         else:
             out.update(state='waiting', why=f'{n} agreeing view(s) over {spread:.0f} deg')
         return out
+
+
+def appearance_vote(learned, geo_corr, rtab_corrs):
+    """Does appearance confirm the geometric correction? -> ('agree' | 'disagree' | 'none', why).
+
+    learned: the relocaliser's decision dict (or None); rtab_corrs: RTAB-Map closure corrections.
+    """
+    if learned and learned.get('state') == 'conflict':
+        return 'disagree', f'learned relocaliser: {learned.get("why")}'
+    if learned and learned.get('state') == 'agreed':
+        c = tuple(learned['correction'])
+        if same(c, geo_corr):
+            return 'agree', f'learned relocaliser agrees ({learned.get("why")})'
+        d = math.hypot(c[0] - geo_corr[0], c[1] - geo_corr[1])
+        return 'disagree', (f'learned relocaliser disagrees by {d:.2f} m / '
+                            f'{abs(math.degrees(wrap(c[2] - geo_corr[2]))):.0f} deg')
+    agree = [r for r in rtab_corrs if same(r, geo_corr)]
+    if agree:
+        return 'agree', f'{len(agree)}/{len(rtab_corrs)} RTAB-Map closures agree'
+    if rtab_corrs:
+        return 'disagree', f'{len(rtab_corrs)} RTAB-Map closure(s) disagree'
+    return 'none', 'no appearance confirmation yet'

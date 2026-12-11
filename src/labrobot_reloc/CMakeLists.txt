@@ -8,7 +8,7 @@ find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 
 install(
-  PROGRAMS scripts/reloc_shadow.py
+  PROGRAMS scripts/reloc_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

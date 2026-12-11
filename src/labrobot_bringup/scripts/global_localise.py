@@ -189,6 +189,60 @@ def match(ring, grid_msg):
                     f'AMBIGUOUS - a different place scores {ratio:.0%} of the best')}
 
 
+_FIELD = {}
+
+
+def _field(grid_msg):
+    """Likelihood field and occupancy of a grid, cached per grid message."""
+    key = id(grid_msg)
+    if key not in _FIELD:
+        from scipy.ndimage import binary_dilation
+        res = grid_msg.info.resolution
+        G = np.asarray(grid_msg.data, np.int16).reshape(grid_msg.info.height, grid_msg.info.width)
+        occ = G >= 50
+        _FIELD.clear()
+        _FIELD[key] = (likelihood_field(occ & binary_dilation(G == 0, iterations=1), res), occ)
+    return _FIELD[key]
+
+
+def score_at(ring, grid_msg, pose):
+    """match()'s score of the ring at one map pose (same terms, no search)."""
+    L, occ = _field(grid_msg)
+    res = grid_msg.info.resolution
+    H, W = L.shape
+    ox, oy = grid_msg.info.origin.position.x, grid_msg.info.origin.position.y
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    Rx = c * ring[:, 0] - s * ring[:, 1]
+    Ry = s * ring[:, 0] + c * ring[:, 1]
+
+    def cells(fx, fy):
+        i = np.floor((pose[0] + fx - ox) / res).astype(int)
+        j = np.floor((pose[1] + fy - oy) / res).astype(int)
+        ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
+        return i, j, ok
+    i, j, ok = cells(Rx, Ry)
+    sc = np.zeros(len(ring), np.float32)
+    sc[ok] = L[j[ok], i[ok]]
+    pen = 0
+    for frac in (0.30, 0.55, 0.80):
+        i, j, ok = cells(frac * Rx, frac * Ry)
+        pen += int(occ[j[ok], i[ok]].sum())
+    return float(sc.mean() - FREE_WEIGHT * pen / (3 * len(ring)))
+
+
+def best_near(ring, grid_msg, pose, max_m=0.30, max_deg=10.0, step_m=0.05, step_deg=1.0):
+    """Best score_at within max_m / max_deg of pose: (score, pose)."""
+    best = (score_at(ring, grid_msg, pose), tuple(pose))
+    for dx in np.arange(-max_m, max_m + 1e-9, step_m):
+        for dy in np.arange(-max_m, max_m + 1e-9, step_m):
+            for da in np.radians(np.arange(-max_deg, max_deg + 1e-9, step_deg)):
+                p = (pose[0] + dx, pose[1] + dy, pose[2] + da)
+                v = score_at(ring, grid_msg, p)
+                if v > best[0]:
+                    best = (v, p)
+    return best
+
+
 def save_debug_png(path, grid_msg, ring, pose):
     """Map in grey, ring overlaid in red at the matched pose, robot in blue."""
     try:

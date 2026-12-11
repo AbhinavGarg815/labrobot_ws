@@ -94,7 +94,7 @@ xacro labrobot.urdf.xacro use_sim:=true   # Gazebo
 | `labrobot_reloc/pose.py` | PnP + RANSAC, base pose from the camera pose, plausibility gate |
 | `labrobot_reloc/relocaliser.py` | One image -> candidate poses -> single-view verdict |
 | `labrobot_reloc/views.py` | Multi-view agreement: single-view poses -> one map->odom correction |
-| `scripts/reloc_shadow.py` | Shadow mode: runs beside the normal localisation, logs only (M7.T2) |
+| `scripts/reloc_node.py` | The learned relocaliser node: logs and publishes its decision, never sets a pose; started by auto_localise (M7.T4) |
 | `test/` | Pose and verdict unit tests (no GPU) |
 
 ### `firmware/` — Arduino Mega firmware (not a ROS package)
@@ -1010,6 +1010,31 @@ milestone - "leave it for now". Known residuals, parked: ~1 cm corner margins
 at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
+
+### M7.T4 — learned relocalisation inside auto_localise (2026-12-11)
+
+`reloc_shadow.py` became `reloc_node.py`: same logging, plus its multi-view
+decision on `/labrobot/reloc/decision` (latched JSON). It never sets a pose.
+`auto_localise.py` (default; `--no-learned` = old behaviour):
+- starts `reloc_node.py` as a child process (with the 8 MB DDS profile),
+  waits up to 60 s for it, and stops it when done - verified on the recording:
+  ready, decisions received, process gone, RAM returned. If it fails to start
+  (or `labrobot_reloc` is not built) it falls back to RTAB-Map closures;
+- appearance vote (`labrobot_reloc.views.appearance_vote`, unit-tested): the
+  learned decision if it has one (conflict = refuse; agreed = must agree with
+  the geometric correction within 0.3 m / 10 deg), else RTAB-Map closures as
+  before;
+- **acceptance rule unchanged** (user-approved): distinct geometric match
+  (runner-up < 80%) AND ring score >= 0.35 AND appearance agrees;
+- early stop (user choice): once the learned views agree, the partial ring is
+  matched at 120/180/240/300 deg in a worker thread while the robot keeps
+  turning; the turn is cancelled only if the full rule passes;
+- a looser rule is computed and **logged only**: the best ring fit within
+  0.3 m / 10 deg of the learned pose scores >= 90% of the global best (for
+  aliases like M7.T3's aisle, where geometry alone can never be distinct).
+  Whether it may ever accept is the user's decision, after the kidnap data.
+New helpers `global_localise.score_at` / `best_near` (match()'s score at one
+pose; synthetic test `tools/test_score_at.py`).
 
 ### M7.T3 — shadow mode on the robot (2026-12-11, user present)
 

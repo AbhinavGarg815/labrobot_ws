@@ -6,11 +6,14 @@
     ros2 run labrobot_bringup auto_localise.py --accept-current --then-mapping --saved-below ID
 """
 import argparse
+import json
 import math
 import os
 import signal
+import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -35,6 +38,27 @@ from rcl_interfaces.srv import SetParameters
 import global_localise as gl
 import localisation_check
 
+try:
+    from labrobot_reloc.views import appearance_vote, se2_compose
+    HAVE_LEARNED = True
+except ImportError:                      # learned relocalisation not built: RTAB-Map closures only
+    HAVE_LEARNED = False
+
+    def se2_compose(a, b):
+        c, s = math.cos(a[2]), math.sin(a[2])
+        return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
+
+    def appearance_vote(learned, geo_corr, rtab_corrs):
+        agree = [r for r in rtab_corrs if same_correction(r, geo_corr)]
+        if agree:
+            return 'agree', f'{len(agree)}/{len(rtab_corrs)} RTAB-Map closures agree'
+        if rtab_corrs:
+            return 'disagree', f'{len(rtab_corrs)} RTAB-Map closure(s) disagree'
+        return 'none', 'no appearance confirmation yet'
+
+POOL = ThreadPoolExecutor(max_workers=1)    # geometric search during the turn
+LOOSE_RATIO = 0.90                          # looser rule, logged only (not approved for use)
+
 
 def yaw_of(q):
     return math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
@@ -57,6 +81,14 @@ class AutoLocalise(Node):
         self.closure_poses = []   # (closure id, x, y, yaw) of the ROBOT in the map, per closure
         self.last_ref = 0
         self.info_sub = self.create_subscription(Info, '/info', self.on_info, 10)
+        self.learned = None       # latest decision of the learned relocaliser (reloc_node.py)
+        self.create_subscription(String, '/labrobot/reloc/decision', self.on_learned, latched)
+
+    def on_learned(self, m):
+        try:
+            self.learned = json.loads(m.data)
+        except ValueError:
+            pass
 
     def status(self, ok, text):
         self.pub_ok.publish(Bool(data=ok))
@@ -287,6 +319,52 @@ class AutoLocalise(Node):
                 rclpy.spin_until_future_complete(self, f, timeout_sec=5.0)
 
 
+class LearnedNode:
+    """reloc_node.py in its own process: its GPU memory is freed when it exits."""
+
+    def __init__(self, n, args):
+        self.n, self.proc, self.log = n, None, None
+        env = dict(os.environ)
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            env.setdefault('FASTRTPS_DEFAULT_PROFILES_FILE', os.path.join(
+                get_package_share_directory('labrobot_bringup'), 'config', 'fastdds_shm.xml'))
+        except Exception:  # noqa: BLE001
+            pass
+        d = os.path.join(os.path.dirname(args.match_png) or '.', 'reloc')
+        os.makedirs(d, exist_ok=True)
+        self.path = os.path.join(d, time.strftime('node_%Y%m%d_%H%M%S.out'))
+        self.log = open(self.path, 'w')
+        self.proc = subprocess.Popen(
+            ['ros2', 'run', 'labrobot_reloc', 'reloc_node.py', '--after-localised', '5',
+             '--duration', str(int(args.learned_duration))],
+            stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+            start_new_session=True)
+
+    def wait_ready(self, timeout):
+        t = time.time()
+        while time.time() - t < timeout:
+            self.n.spin_for(0.2)
+            if self.n.learned is not None:
+                return True
+            if self.proc.poll() is not None:
+                return False
+        return False
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGINT)
+                self.proc.wait(timeout=20)
+            except Exception:  # noqa: BLE001
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except Exception:  # noqa: BLE001
+                    pass
+        if self.log:
+            self.log.close()
+
+
 def same_correction(c1, c2):
     """Two map->odom corrections (x, y, yaw) describe the same localisation."""
     return (math.hypot(c1[0]-c2[0], c1[1]-c2[1]) <= 0.30 and
@@ -355,6 +433,13 @@ def main():
                     help='mean likelihood of the 360 deg ring at the matched pose (good '
                          'matches on hardware: 0.57; the smeared first version: 0.20)')
     ap.add_argument('--match-png', default='docs/logs/autoloc_match.png')
+    ap.add_argument('--no-learned', dest='learned', action='store_false',
+                    help='do not start the learned relocaliser: appearance = RTAB-Map closures only')
+    ap.add_argument('--learned-duration', type=float, default=1500.0,
+                    help='seconds before the learned relocaliser stops by itself')
+    ap.add_argument('--early-check-deg', type=float, nargs='*', default=[120.0, 180.0, 240.0, 300.0],
+                    help='turn angles at which the partial ring is matched once the learned '
+                         'views agree; the turn stops early if the approved rule passes')
     ap.add_argument('--then-mapping', action='store_true',
                     help='after localising, switch RTAB-Map to mapping mode so the map keeps '
                          'updating during navigation (lifelong SLAM). Start RTAB-Map in '
@@ -401,9 +486,24 @@ def run(n, args):
         n.spin_for(5.0)
     print(f'  Vis/MinInliers -> {args.localise_min_inliers} for localising'
           + ('' if lowered else ' FAILED (keeping the configured value)'), flush=True)
+    learned = None
+    if args.learned and not HAVE_LEARNED:
+        print('  learned relocalisation not installed - appearance = RTAB-Map closures only', flush=True)
+        args.learned = False
+    if args.learned and not args.accept_current:
+        learned = LearnedNode(n, args)
+        if learned.wait_ready(60.0):
+            print(f'  learned relocaliser ready (log {learned.path})', flush=True)
+        else:
+            print(f'  learned relocaliser did NOT start (see {learned.path}) - '
+                  'appearance = RTAB-Map closures only', flush=True)
+            learned.stop(); learned = None; args.learned = False
     try:
         return _run(n, args)
     finally:
+        if learned is not None:
+            learned.stop()
+            print('  learned relocaliser stopped (GPU memory freed)', flush=True)
         # Always restore before anything maps with it - including on failure.
         ok = n.set_rtabmap_param('Vis/MinInliers', args.map_min_inliers)
         print(f'  Vis/MinInliers restored to {args.map_min_inliers}'
@@ -411,7 +511,7 @@ def run(n, args):
 
 
 def _run(n, args):
-    """Geometry first (works when the robot was kidnapped and the room has changed), RTAB-Map second."""
+    """Geometry (works when the room has changed) confirmed by appearance (learned, else RTAB-Map)."""
     n.status(False, 'starting: waiting for RTAB-Map, the map and the Spin behaviour')
     if not n.spin_client.wait_for_server(timeout_sec=60):
         n.status(False, 'Nav2 Spin behaviour not available - is navigation running?'); return 1
@@ -425,49 +525,106 @@ def _run(n, args):
     col = gl.RingCollector(n, n.buf)
     n.spin_for(2.0)
 
-    def correction_for(pose):
-        """map->odom implied by a robot pose in the map, using odom->base NOW."""
+    def odom_pose():
         ob = n.buf.lookup_transform('odom', 'base_footprint', rclpy.time.Time())
-        ox, oy = ob.transform.translation.x, ob.transform.translation.y
-        oth = yaw_of(ob.transform.rotation)
+        return ob.transform.translation.x, ob.transform.translation.y, yaw_of(ob.transform.rotation)
+
+    def correction_for(pose, odom):
+        """map->odom implied by a robot pose in the map and the odom pose at the same instant."""
+        ox, oy, oth = odom
         x, y, th = pose
         cth = th - oth; c, s_ = math.cos(cth), math.sin(cth)
         return x - (c*ox - s_*oy), y - (s_*ox + c*oy), cth
+
+    def geometry(ring, odom):
+        """Worker: global match, plus the looser rule's numbers (logged only)."""
+        out = gl.match(ring, grid)
+        loose = None
+        ld = n.learned
+        if 'pose' in out and ld and ld.get('state') == 'agreed':
+            c = ld['correction']
+            lp = se2_compose(tuple(c), odom)
+            sc, p = gl.best_near(ring, grid, lp)
+            loose = {'learned_pose': lp, 'best_near': p, 'score': sc,
+                     'ratio': sc / out['score'] if out['score'] > 0 else 0.0}
+        return out, loose
+
+    def judge(out, loose, ring, odom, label):
+        """Approved rule: distinct geometry, ring fits, appearance agrees. -> (accepted, reason)."""
+        if 'pose' not in out:
+            return False, out['why']
+        x, y, th = out['pose']
+        geo = correction_for(out['pose'], odom)
+        vis = [(c[1], c[2], c[3]) for c in n.corrections]
+        vote, why = appearance_vote(n.learned if args.learned else None, geo, vis)
+        print(f'  {label}: {len(ring)} beams, best x={x:+.2f} y={y:+.2f} '
+              f'yaw={math.degrees(th):+.0f}, runner-up {out["ratio"]:.0%} '
+              f'({"distinct" if out["ok"] else "ambiguous"}), ring score {out["score"]:.2f}; '
+              f'appearance: {vote} - {why}', flush=True)
+        if loose is not None:
+            lp = loose['learned_pose']
+            ok_loose = loose['ratio'] >= LOOSE_RATIO and loose['score'] >= args.min_ring_score
+            print(f'    looser rule (logged only): learned pose ({lp[0]:+.2f}, {lp[1]:+.2f}, '
+                  f'{math.degrees(lp[2]):+.0f}); best ring fit within 0.3 m scores '
+                  f'{loose["ratio"]:.0%} of the global best -> would '
+                  f'{"ACCEPT" if ok_loose else "refuse"}', flush=True)
+        if out['ok'] and out['score'] >= args.min_ring_score and vote == 'agree':
+            return True, why
+        if not out['ok']:
+            return False, f'geometry ambiguous (runner-up {out["ratio"]:.0%})'
+        if out['score'] < args.min_ring_score:
+            return False, f'ring fits the map poorly ({out["score"]:.2f})'
+        if vote == 'disagree':
+            return False, f'appearance DISAGREES with the geometric pose ({why})'
+        return False, 'no appearance confirmation of the geometric pose yet'
 
     accepted = None; ring = None; out = None; reason = ''
     for spot in range(args.max_spots):
         col.pts, col.last_yaw, col.turned, col.frames = [], None, 0.0, 0
         n.status(False, f'spot {spot + 1}/{args.max_spots}: turning 360 deg to see the room')
-        n.spin_continuous(360.0, 240, lambda _d: False)
+        early = {'next': 0, 'job': None, 'hit': None}
+
+        def early_stop(deg, spot=spot, early=early):
+            """Early stop: once the learned views agree, try the approved rule on the partial ring."""
+            job = early['job']
+            if job is not None and job[0].done():
+                (o, loose), r, od, d = job[0].result(), job[1], job[2], job[3]
+                early['job'] = None
+                ok, why = judge(o, loose, r, od, f'spot {spot + 1} at {d:.0f} deg (early check)')
+                if ok:
+                    early['hit'] = (o, r, why)
+                    return True
+            if (early['job'] is None and args.learned and n.learned
+                    and n.learned.get('state') == 'agreed'
+                    and early['next'] < len(args.early_check_deg)
+                    and deg >= args.early_check_deg[early['next']]):
+                while early['next'] < len(args.early_check_deg) and deg >= args.early_check_deg[early['next']]:
+                    early['next'] += 1
+                r = col.ring_in_robot_frame(grid.info.resolution)
+                od = odom_pose()
+                if len(r) >= 100:
+                    early['job'] = (POOL.submit(geometry, r, od), r, od, deg)
+            return False
+
+        n.spin_continuous(360.0, 240, early_stop)
+        if early['job'] is not None:
+            early['job'][0].result()          # never leave a search running into the next spot
         n.spin_for(1.0)
+        if early['hit'] is not None:
+            out, ring, why = early['hit']
+            save_attempt(args, spot, ring, out, grid)
+            accepted = (out, ring, why); break
         if math.degrees(col.turned) < args.min_turn:
             n.status(False, f'spot {spot + 1}: only turned {math.degrees(col.turned):.0f} deg '
                             '(obstacle within ~0.3 m?) - cannot see enough of the room')
             return 1
         ring = col.ring_in_robot_frame(grid.info.resolution)
-        out = gl.match(ring, grid)
+        od = odom_pose()
+        out, loose = geometry(ring, od)
         save_attempt(args, spot, ring, out, grid)
-        if 'pose' not in out:
-            reason = out['why']
-        else:
-            x, y, th = out['pose']
-            geo = correction_for(out['pose'])
-            vis = [(c[1], c[2], c[3]) for c in n.corrections]
-            agree = [v for v in vis if same_correction(v, geo)]
-            print(f'  spot {spot + 1}: {len(ring)} beams, best x={x:+.2f} y={y:+.2f} '
-                  f'yaw={math.degrees(th):+.0f}, runner-up {out["ratio"]:.0%} '
-                  f'({"distinct" if out["ok"] else "ambiguous"}), ring score {out["score"]:.2f}; '
-                  f'visual closures {len(agree)}/{len(vis)} agree', flush=True)
-            if out['ok'] and out['score'] >= args.min_ring_score and agree:
-                accepted = (out, ring, len(agree), len(vis)); break
-            if not out['ok']:
-                reason = f'geometry ambiguous (runner-up {out["ratio"]:.0%})'
-            elif out['score'] < args.min_ring_score:
-                reason = f'ring fits the map poorly ({out["score"]:.2f})'
-            elif vis:
-                reason = f'{len(vis)} visual closure(s) DISAGREE with the geometric pose'
-            else:
-                reason = 'no visual (appearance) confirmation of the geometric pose yet'
+        ok, reason = judge(out, loose, ring, od, f'spot {spot + 1}')
+        if ok:
+            accepted = (out, ring, reason); break
         if spot + 1 < args.max_spots:
             b, clear = most_open_bearing(ring)
             if clear < args.move + 0.5:
@@ -483,11 +640,10 @@ def _run(n, args):
     if accepted is None:
         n.status(False, f'NOT localised after {args.max_spots} viewpoints: {reason}')
         return 1
-    out, ring, n_agree, n_vis = accepted
+    out, ring, why = accepted
     x, y, th = out['pose']
     gl.save_debug_png(args.match_png, grid, ring, out['pose'])
     print(f'  picture of the match: {args.match_png}', flush=True)
-    agree, before = range(n_agree), range(n_vis)     # counts for the status line
 
     # Hand the geometric pose to RTAB-Map, then confirm it took it.
     n.hint(x, y, th)
@@ -506,7 +662,7 @@ def _run(n, args):
     return go_live(n, args, x, y, th,
                    f'geometric match x={x:+.2f} y={y:+.2f} yaw={math.degrees(th):+.0f} deg '
                    f'(runner-up {out["ratio"]:.0%}, ring score {out["score"]:.2f}); '
-                   f'{len(agree)}/{len(before)} independent visual closures agree; RTAB-Map adopted it')
+                   f'{why}; RTAB-Map adopted it')
 
 
 def accept_current(n, args):
