@@ -1011,6 +1011,33 @@ at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
 
+### M7.T3 — shadow mode on the robot (2026-12-11, user present)
+
+Stack up with the map frozen and no startup turn; `reloc_shadow.py` started
+(models 4.1 s, RAM available 3.9 -> 2.6 GB with the nav stack up), then
+`scripts/localise.sh` (normal method) twice.
+
+- **Normal method: NOT localised.** Turn 1 stopped at 172 deg, turn 3 (spot 2,
+  after a 0.6 m drive) at 91 deg: "Collision Ahead" right after the collision
+  monitor's stop polygon fired. Spot 1's full turn: geometric best (2.85, 5.64)
+  = the known upper-right corridor alias, runner-up 99%, ring score 0.38.
+  RTAB-Map made one closure (saved node 551): map->odom (-0.75, +2.35, 140.1 deg).
+- **Learned method:** 77 queries, 46 single-view matches (50-287 inliers),
+  0 ambiguous, 31 none (mostly views facing close furniture), ~350 ms each.
+  **Agreed after 19 s** (2 views 34 deg apart); by the end 45 views over
+  180 deg, across both turns and the 0.6 m drive, all on one correction, no
+  conflicting view. Its correction vs RTAB-Map's closure: **5 cm / 1.7 deg** -
+  two independent appearance methods agree.
+- **Geometry vs appearance at spot 1:** the ring scores 0.19 exactly at the
+  learned pose; the best within 0.3 m / 10 deg is (-1.01, 2.56), 0.33 m away,
+  score 0.36 = 95% of the global best. Three places score 0.36-0.38: in this
+  aisle the ring hardly constrains position along it. The M7 rule (agree within
+  0.3 m) would NOT have accepted - the right outcome while two methods
+  disagree by 0.33 m. Same symptom as the backlog item "v6_clean bias ~25 cm,
+  visual closures disagree with the scan match", now seen by a third method;
+  which side is right is open (picture: docs/logs/reloc/spot1_ring_at_learned.png,
+  not in git).
+
 ### M7.T2 — shadow mode, dry run on a recording (2026-12-11)
 
 `reloc_shadow.py` runs the relocaliser beside the normal localisation and
