@@ -597,6 +597,38 @@ def _run(n, args):
             return False, f'appearance DISAGREES with the geometric pose ({why})'
         return False, 'no appearance confirmation of the geometric pose yet'
 
+    def adopt(out, ring, why, od):
+        """Hint RTAB-Map with the CURRENT pose, check it took it and that the view fits the map.
+
+        -> (True, (x, y, th, how)) or (False, reason). A refusal leaves the next viewpoint to try.
+        """
+        # The match is the pose when the ring was taken; the robot may have turned since.
+        now = odom_pose()
+        x, y, th = current_pose(out['pose'], od, now)
+        print(f'  pose at ring time ({out["pose"][0]:+.2f}, {out["pose"][1]:+.2f}, '
+              f'{math.degrees(out["pose"][2]):+.0f}) -> now ({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f}) '
+              f'(odometry turned {math.degrees(wrap_angle(now[2] - od[2])):+.0f} deg since)', flush=True)
+        gl.save_debug_png(args.match_png, grid, ring, out['pose'])
+        print(f'  picture of the match: {args.match_png}', flush=True)
+        n.hint(x, y, th)
+        n.spin_for(4.0)
+        try:
+            mx, my, mth = n.map_pose()
+        except Exception:  # noqa: BLE001
+            return False, 'no map->base_footprint after the hint'
+        dpos = math.hypot(mx - x, my - y)
+        dyaw = abs(math.degrees(wrap_angle(mth - th)))
+        if dpos > 0.30 or dyaw > 10:
+            return False, f'RTAB-Map did not adopt the geometric pose ({dpos:.2f} m / {dyaw:.0f} deg off)'
+        r = localisation_check.check(n, n.buf)
+        print(f'  single-view check (gating): {r["verdict"]} - {r["why"]}', flush=True)
+        if r['verdict'] == 'WRONG':
+            return False, f'single-view check says the pose is WRONG ({r["why"]})'
+        return True, (x, y, th,
+                      f'geometric match x={x:+.2f} y={y:+.2f} yaw={math.degrees(th):+.0f} deg '
+                      f'(runner-up {out["ratio"]:.0%}, ring score {out["score"]:.2f}); {why}; '
+                      f'RTAB-Map adopted it; view check {r["verdict"]}')
+
     accepted = None; ring = None; out = None; reason = ''
     for spot in range(args.max_spots):
         col.pts, col.last_yaw, col.turned, col.frames = [], None, 0.0, 0
@@ -632,18 +664,23 @@ def _run(n, args):
         if early['hit'] is not None:
             out, ring, why, od = early['hit']
             save_attempt(args, spot, ring, out, grid)
-            accepted = (out, ring, why, od); break
-        if math.degrees(col.turned) < args.min_turn:
-            n.status(False, f'spot {spot + 1}: only turned {math.degrees(col.turned):.0f} deg '
-                            '(obstacle within ~0.3 m?) - cannot see enough of the room')
-            return 1
-        ring = col.ring_in_robot_frame(grid.info.resolution)
-        od = odom_pose()
-        out, loose = geometry(ring, od)
-        save_attempt(args, spot, ring, out, grid)
-        ok, reason = judge(out, loose, ring, od, f'spot {spot + 1}')
-        if ok:
-            accepted = (out, ring, reason, od); break
+            ok, reason = adopt(out, ring, why, od)
+            if ok:
+                accepted = reason; break
+        else:
+            if math.degrees(col.turned) < args.min_turn:
+                n.status(False, f'spot {spot + 1}: only turned {math.degrees(col.turned):.0f} deg '
+                                '(obstacle within ~0.3 m?) - cannot see enough of the room')
+                return 1
+            ring = col.ring_in_robot_frame(grid.info.resolution)
+            od = odom_pose()
+            out, loose = geometry(ring, od)
+            save_attempt(args, spot, ring, out, grid)
+            ok, reason = judge(out, loose, ring, od, f'spot {spot + 1}')
+            if ok:
+                ok, reason = adopt(out, ring, reason, od)
+                if ok:
+                    accepted = reason; break
         if spot + 1 < args.max_spots:
             b, clear = most_open_bearing(ring)
             if clear < args.move + 0.5:
@@ -660,34 +697,9 @@ def _run(n, args):
         n.status(False, f'NOT localised after {args.max_spots} viewpoints ({time.time() - t_start:.0f} s): '
                         f'{reason}')
         return 1
-    out, ring, why, od = accepted
+    x, y, th, how = accepted
     print(f'  ACCEPTED after {time.time() - t_start:.0f} s', flush=True)
-    # The match is the pose when the ring was taken; the robot has turned since.
-    x, y, th = current_pose(out['pose'], od, odom_pose())
-    print(f'  pose at ring time ({out["pose"][0]:+.2f}, {out["pose"][1]:+.2f}, '
-          f'{math.degrees(out["pose"][2]):+.0f}) -> now ({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f}) '
-          f'(odometry turned {math.degrees(wrap_angle(odom_pose()[2] - od[2])):+.0f} deg since)', flush=True)
-    gl.save_debug_png(args.match_png, grid, ring, out['pose'])
-    print(f'  picture of the match: {args.match_png}', flush=True)
-
-    # Hand the geometric pose to RTAB-Map, then confirm it took it.
-    n.hint(x, y, th)
-    n.spin_for(4.0)
-    try:
-        mx, my, mth = n.map_pose()
-    except Exception:  # noqa: BLE001
-        n.status(False, 'no map->base_footprint after the hint'); return 1
-    dpos = math.hypot(mx - x, my - y)
-    dyaw = abs(math.degrees(math.atan2(math.sin(mth - th), math.cos(mth - th))))
-    if dpos > 0.30 or dyaw > 10:
-        n.status(False, f'RTAB-Map did not adopt the geometric pose ({dpos:.2f} m / {dyaw:.0f} deg off)')
-        return 1
-    r = localisation_check.check(n, n.buf)
-    print(f'  single-view check (logged, not gating): {r["verdict"]} - {r["why"]}', flush=True)
-    return go_live(n, args, x, y, th,
-                   f'geometric match x={x:+.2f} y={y:+.2f} yaw={math.degrees(th):+.0f} deg '
-                   f'(runner-up {out["ratio"]:.0%}, ring score {out["score"]:.2f}); '
-                   f'{why}; RTAB-Map adopted it')
+    return go_live(n, args, x, y, th, how)
 
 
 def accept_current(n, args):
