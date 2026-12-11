@@ -551,12 +551,14 @@ def _run(n, args):
         cth = th - oth; c, s_ = math.cos(cth), math.sin(cth)
         return x - (c*ox - s_*oy), y - (s_*ox + c*oy), cth
 
-    def geometry(ring, odom):
-        """Worker: global match, plus the looser rule's numbers (logged only)."""
+    def geometry(ring, odom, with_loose=True):
+        """Worker: global match, plus the looser rule's numbers (logged only, full ring only)."""
+        t0 = time.time()
         out = gl.match(ring, grid)
+        out['search_s'] = time.time() - t0
         loose = None
         ld = n.learned
-        if 'pose' in out and ld and ld.get('state') == 'agreed':
+        if with_loose and 'pose' in out and ld and ld.get('state') == 'agreed':
             c = ld['correction']
             lp = se2_compose(tuple(c), odom)
             sc, p = gl.best_near(ring, grid, lp)
@@ -641,7 +643,8 @@ def _run(n, args):
             if job is not None and job[0].done():
                 (o, loose), r, od, d = job[0].result(), job[1], job[2], job[3]
                 early['job'] = None
-                ok, why = judge(o, loose, r, od, f'spot {spot + 1} at {d:.0f} deg (early check)')
+                ok, why = judge(o, loose, r, od, f'spot {spot + 1} at {d:.0f} deg (early check, '
+                                                 f'{o.get("search_s", 0):.0f} s search, done at {deg:.0f} deg)')
                 if ok:
                     early['hit'] = (o, r, why, od)
                     return True
@@ -654,12 +657,14 @@ def _run(n, args):
                 r = col.ring_in_robot_frame(grid.info.resolution)
                 od = odom_pose()
                 if len(r) >= 100:
-                    early['job'] = (POOL.submit(geometry, r, od), r, od, deg)
+                    early['job'] = (POOL.submit(geometry, r, od, False), r, od, deg)
             return False
 
         n.spin_continuous(360.0, 240, early_stop)
         if early['job'] is not None:
             early['job'][0].result()          # never leave a search running into the next spot
+            print(f'  early check started at {early["job"][3]:.0f} deg did not finish before the turn ended',
+                  flush=True)
         n.spin_for(1.0)
         if early['hit'] is not None:
             out, ring, why, od = early['hit']
