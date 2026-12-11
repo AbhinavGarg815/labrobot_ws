@@ -1011,6 +1011,25 @@ at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
 
+### Problem 57 — early stop handed RTAB-Map a stale pose: a 90 deg false accept (2026-12-11)
+
+Kidnap spot 4: the early check at 237 deg found a distinct geometric match
+(-0.70, +1.59, -58 deg, runner-up 66%) and the learned views agreed (11 cm /
+2 deg) - correct for the moment the ring was taken. The search ran in a
+worker while the robot kept turning (~90 deg more before the turn was
+cancelled), and `/initialpose` was sent with that old pose as the CURRENT one.
+RTAB-Map took it, so "RTAB-Map adopted it" passed (it compares against the
+same stale pose). The robot was localised ~90 deg wrong. Caught by: the
+single-view check (WRONG: 64% of far points in mapped free space; logged only
+since M3.T6) and the learned node's log (all views 87-90 deg from RTAB-Map).
+Root cause: a pose is only valid at its own instant; the new path moved the
+robot between measuring and using it. Fix: the accepted match is turned into
+a map->odom correction with the odometry at ring time and applied to the
+odometry now (`current_pose`, `tools/test_current_pose.py`). Lesson: every
+early-exit path needs the same "is this still true now?" check as the normal
+path; and the single-view check caught a real error again (see Problem 44's
+lesson) - whether it should gate is raised with the user.
+
 ### M7.T4 — learned relocalisation inside auto_localise (2026-12-11)
 
 `reloc_shadow.py` became `reloc_node.py`: same logging, plus its multi-view

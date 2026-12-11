@@ -365,6 +365,20 @@ class LearnedNode:
             self.log.close()
 
 
+def wrap_angle(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def current_pose(map_pose_then, odom_then, odom_now):
+    """Map pose now, from a map pose at an earlier instant and odometry then and now."""
+    ox, oy, oth = odom_then
+    c, s = math.cos(map_pose_then[2] - oth), math.sin(map_pose_then[2] - oth)
+    corr = (map_pose_then[0] - (c * ox - s * oy), map_pose_then[1] - (s * ox + c * oy),
+            map_pose_then[2] - oth)
+    x, y, th = se2_compose(corr, odom_now)
+    return x, y, wrap_angle(th)
+
+
 def same_correction(c1, c2):
     """Two map->odom corrections (x, y, yaw) describe the same localisation."""
     return (math.hypot(c1[0]-c2[0], c1[1]-c2[1]) <= 0.30 and
@@ -597,7 +611,7 @@ def _run(n, args):
                 early['job'] = None
                 ok, why = judge(o, loose, r, od, f'spot {spot + 1} at {d:.0f} deg (early check)')
                 if ok:
-                    early['hit'] = (o, r, why)
+                    early['hit'] = (o, r, why, od)
                     return True
             if (early['job'] is None and args.learned and n.learned
                     and n.learned.get('state') == 'agreed'
@@ -616,9 +630,9 @@ def _run(n, args):
             early['job'][0].result()          # never leave a search running into the next spot
         n.spin_for(1.0)
         if early['hit'] is not None:
-            out, ring, why = early['hit']
+            out, ring, why, od = early['hit']
             save_attempt(args, spot, ring, out, grid)
-            accepted = (out, ring, why); break
+            accepted = (out, ring, why, od); break
         if math.degrees(col.turned) < args.min_turn:
             n.status(False, f'spot {spot + 1}: only turned {math.degrees(col.turned):.0f} deg '
                             '(obstacle within ~0.3 m?) - cannot see enough of the room')
@@ -629,7 +643,7 @@ def _run(n, args):
         save_attempt(args, spot, ring, out, grid)
         ok, reason = judge(out, loose, ring, od, f'spot {spot + 1}')
         if ok:
-            accepted = (out, ring, reason); break
+            accepted = (out, ring, reason, od); break
         if spot + 1 < args.max_spots:
             b, clear = most_open_bearing(ring)
             if clear < args.move + 0.5:
@@ -646,9 +660,13 @@ def _run(n, args):
         n.status(False, f'NOT localised after {args.max_spots} viewpoints ({time.time() - t_start:.0f} s): '
                         f'{reason}')
         return 1
-    out, ring, why = accepted
+    out, ring, why, od = accepted
     print(f'  ACCEPTED after {time.time() - t_start:.0f} s', flush=True)
-    x, y, th = out['pose']
+    # The match is the pose when the ring was taken; the robot has turned since.
+    x, y, th = current_pose(out['pose'], od, odom_pose())
+    print(f'  pose at ring time ({out["pose"][0]:+.2f}, {out["pose"][1]:+.2f}, '
+          f'{math.degrees(out["pose"][2]):+.0f}) -> now ({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f}) '
+          f'(odometry turned {math.degrees(wrap_angle(odom_pose()[2] - od[2])):+.0f} deg since)', flush=True)
     gl.save_debug_png(args.match_png, grid, ring, out['pose'])
     print(f'  picture of the match: {args.match_png}', flush=True)
 
