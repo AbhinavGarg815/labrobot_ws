@@ -1011,6 +1011,48 @@ at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
 
+### M7.T5 — kidnap tests, 8 spots (2026-12-11, user present)
+
+Stack up with the map frozen; for each spot the user carried the robot to a
+taped mark, any heading; local costmap cleared (stale marks from the carry);
+`scripts/localise.sh` (approved rule; geometry-only and looser rules logged on
+the same data). Logs: docs/logs/localise_1211_*.log, docs/logs/reloc/.
+
+| Spot | Learned views | Geometry (best runner-up) | Approved rule | Time | Geometry-only | Looser (logged) |
+|---|---|---|---|---|---|---|
+| 1 | 6 agree with geometry; 2 early views 0.50 m off -> conflict | distinct 66% | refuse | - | refuse | - |
+| 2 | 8 agree, agreed at 9 s; 12 cm / 3 deg from geometry | ambiguous 89% | refuse | - | refuse | accept |
+| 3 | agreed at 11 s; 9 cm / 3 deg | ambiguous 87%, distinct 79% after 0.6 m | **accept** | 150 s | accept (150 s) | accept at ~25 s |
+| 4 | agreed; 11 cm / 2 deg | distinct 66% (early, 237 deg) | **accept, 90 deg WRONG** (Problem 57, fixed) | 62 s | refuse | - |
+| 4 again | agreed, 6 views | distinct 62% (full turn) | **accept**, view check OK | 100 s | refuse | accept |
+| 5 | 50 agree; RTAB-Map's 24 closures agree with it (14 cm) | ambiguous 90-99%, ring 0.39-0.41, 3 viewpoints | refuse | - | refuse | accept (viewpoint 3) |
+| 6 | agreed, 5 views | distinct 77% at 120 deg (early) | **accept, early stop** | **39 s** | accept (full turn) | - |
+| 7 | 47 agree, 2 views 0.32 m off -> conflict | ambiguous 82-100%, 4 viewpoints | refuse | 317 s | refuse | refuse |
+| 8 | 9 agree, 2 views 0.45 m off -> conflict | ambiguous 90-99%; turn blocked at viewpoint 2 | refuse | - | refuse | - |
+
+- **Approved rule: 3 of 8 spots localised (3, 4, 6), 39-150 s; one false
+  accept before the Problem 57 fix, none after.** Every accepted pose passed
+  the (now gating) single-view check with 90-100% of points near mapped
+  obstacles.
+- **Geometry-only rule (the previous method): 2 of 8** (spots 3 and 6, full
+  turns); it refused spot 4.
+- **The learned method agreed at every spot** (8-30 s after the turn
+  started). Its "conflicts" (spots 1, 7, 8) were all a pair of views 0.32-0.50
+  m from a much larger majority (6/47/9 views) - imprecision, not a different
+  place.
+- **What blocks acceptance is geometry**, not appearance: in the middle aisle
+  and the upper-right corridor the ring match is ambiguous (runner-ups
+  82-100%) and fits poorly (0.39-0.41) - the map's walls there do not match
+  today's room (backlog: v6_clean bias, corridor alias).
+- Early checks take 11-16 s per partial-ring search while turning (GIL shared
+  with the camera callbacks); 1 of 3 accepts came from one (spot 6, 39 s).
+- Not done: repeat visits to a mark, a tape-measured distance between two
+  marks, spots after moving furniture. Position error is only known relative to
+  the other methods (learned vs geometry 9-12 cm, learned vs RTAB-Map 1-14 cm).
+- Turns stopped by real obstacles twice (a chair at mark 5; at mark 8 the
+  user walking away through the stop zone), and the move to a new viewpoint
+  was blocked three times ("Collision Ahead" on DriveOnHeading).
+
 ### Problem 57 — early stop handed RTAB-Map a stale pose: a 90 deg false accept (2026-12-11)
 
 Kidnap spot 4: the early check at 237 deg found a distinct geometric match
