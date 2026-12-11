@@ -3,7 +3,7 @@
 Living record of the labrobot build: what each file is for, what broke, and how
 it was fixed. Updated as work proceeds, not at the end.
 
-**Last updated:** 2026-12-10 · **Current milestone:** M7 (learned relocalisation) · M0–M6 complete (see section 5)
+**Last updated:** 2026-12-11 · **Current milestone:** M7 (learned relocalisation) · M0–M6 complete (see section 5)
 
 ---
 
@@ -93,6 +93,8 @@ xacro labrobot.urdf.xacro use_sim:=true   # Gazebo
 | `labrobot_reloc/place_db.py` | The place database (one entry per map keyframe) and its loader |
 | `labrobot_reloc/pose.py` | PnP + RANSAC, base pose from the camera pose, plausibility gate |
 | `labrobot_reloc/relocaliser.py` | One image -> candidate poses -> single-view verdict |
+| `labrobot_reloc/views.py` | Multi-view agreement: single-view poses -> one map->odom correction |
+| `scripts/reloc_shadow.py` | Shadow mode: runs beside the normal localisation, logs only (M7.T2) |
 | `test/` | Pose and verdict unit tests (no GPU) |
 
 ### `firmware/` — Arduino Mega firmware (not a ROS package)
@@ -1008,6 +1010,39 @@ milestone - "leave it for now". Known residuals, parked: ~1 cm corner margins
 at 10 cm/side, 3-7 cm right-of-route tracking (planner bias fixed by Smac 2D;
 controller corner-cutting vs replanning not yet separated - instrumentation
 in place: gap_edges --save, record_path plans history, gap_run_report).
+
+### M7.T2 — shadow mode, dry run on a recording (2026-12-11)
+
+`reloc_shadow.py` runs the relocaliser beside the normal localisation and
+publishes nothing: every ~20 deg of turn (or 5 s) it queries the latest colour
+image, logs the single-view verdict, the map->odom correction it implies
+(odometry at the image stamp) and the multi-view decision
+(`labrobot_reloc/views.py`: >= 2 views over >= 30 deg of heading agreeing
+within 0.3 m / 10 deg; a second group of >= 2 views elsewhere = conflict), and
+saves the queried frames for replay. It refuses to load the models with less
+than 1.8 GB RAM available, and exits after the normal method localises
+(+20 s) or after 15 min, freeing the GPU memory.
+
+Dry run on `~/labrobot_bags/people1` (11 Nov, 2 weeks after the map; robot
+still; the user and a second person walking in view): models loaded in 3.5 s
+(RAM available 5.77 -> 4.36 GB), 23 queries, **23 single-view matches**,
+79-220 inliers, 320 ms each; pose (-0.70, +0.46, +91 deg) steady to 1 cm / 0
+deg for 2 minutes. Decision stayed "waiting": all views from one heading
+(5 deg spread) - correct, one direction is not enough.
+
+**RTAB-Map was the one that was off.** The learned pose differed from
+RTAB-Map's (bag TF) by 7 cm and 16 deg (growing to 21 deg: the EKF yaw drifted
+4 deg in 2 minutes with the robot still, Problem 51). Arbitrated with the
+map's own occupancy grid (decoded from the database): fraction of the live
+depth points (0.10-0.90 m high) within 10 cm of a mapped obstacle, at the
+learned pose vs RTAB-Map's pose - 0.93 vs 0.48 and 0.95 vs 0.44 in the frames
+without people close by (0.46 vs 0.28, 0.63 vs 0.58 with people walking
+through). RTAB-Map's heading was ~18 deg off that day, consistent with the
+backlog's v6_clean bias. Two consequences: RTAB-Map's pose is not ground truth
+for the M7 tests, and a single view cannot locate the robot by geometry alone
+(an unconstrained local search finds a "perfect" 1.00 fit at yet another pose,
+as in Problem 39) - it can only compare given poses. Hence the design: several
+headings plus the 360 deg geometric match.
 
 ### M7.T1 — learned relocalisation: engines and offline test (2026-12-10)
 

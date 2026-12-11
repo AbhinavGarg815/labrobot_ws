@@ -4,7 +4,6 @@ import time
 
 import numpy as np
 
-from .models import Features, Matcher, Retrieval
 from .pose import base_pose_2d, coverage, estimate_pose, inv, plausible, same_pose
 
 TOP_K = 5
@@ -37,6 +36,7 @@ class Relocaliser:
     """Holds the three engines; load only while relocalising and close() to free the GPU memory."""
 
     def __init__(self, db, top_k=TOP_K):
+        from .models import Features, Matcher, Retrieval
         self.db = db
         self.top_k = top_k
         self.retrieval = Retrieval()

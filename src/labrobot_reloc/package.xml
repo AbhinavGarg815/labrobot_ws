@@ -15,6 +15,12 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <exec_depend>labrobot_follow</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <!-- TensorRT 10 Python bindings and libcudart come from JetPack (not rosdep). -->

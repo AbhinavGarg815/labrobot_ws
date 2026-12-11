@@ -7,7 +7,7 @@ look after the map. Every command here is run **on the Jetson, from
 For the engineering history (why things are the way they are, every problem
 and fix) see `docs/PROJECT_REPORT.md`. This guide is kept up to date with it.
 
-Last updated: 2026-12-10 (relocalisation place database, sections 4 and 10).
+Last updated: 2026-12-11 (relocalisation place database and shadow mode, sections 4 and 10).
 
 ---
 
@@ -450,6 +450,12 @@ Quick searches: `grep -E "Goal (succeeded|failed)" docs/logs/nav_*_nav2.log`,
 | `auto_localise.py` | startup localisation (normally via the scripts above) |
 | `localisation_check.py` | camera view vs map at the current pose |
 | `check_costmap.py`, `check_system.py`, `check_map.py`, `monitor_slam.py` | health checks |
+
+**`ros2 run labrobot_reloc ...`** (learned relocalisation, in testing)
+
+| Node | Purpose |
+|---|---|
+| `reloc_shadow.py [--duration S] [--no-record]` | shadow mode: runs the learned relocaliser beside the normal localisation and only logs (`docs/logs/reloc/shadow_*`); robot does not move by itself. Start it before `scripts/localise.sh`; it stops 20 s after the robot is localised. Needs ~1.5 GB free RAM |
 
 **`tools/`** (diagnostics)
 
